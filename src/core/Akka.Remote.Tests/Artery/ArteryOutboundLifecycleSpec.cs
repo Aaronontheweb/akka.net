@@ -342,6 +342,7 @@ namespace Akka.Remote.Tests.Artery
             var cancellation = TestContext.Current.CancellationToken;
             var a = Node.Create(this, "OutboundLifecycleA");
             var b = Node.Create(this, "OutboundLifecycleB");
+            using var hold = new ManualResetEventSlim(false);
             try
             {
                 var received = CreateTestProbe(b.System);
@@ -351,10 +352,14 @@ namespace Akka.Remote.Tests.Artery
                 await received.ExpectMsgAsync("before", 5.Seconds(), cancellationToken: cancellation);
                 var dropped = SubscribeDropped(a.System);
 
+                // Send only once the old connection is gone: what it already took may be lost with it.
+                a.HoldOrdinary = hold;
                 a.AbortOrdinaryConnection();
+                await a.OrdinaryHeld.Task.WaitAsync(20.Seconds(), cancellation);
                 var across = Enumerable.Range(0, 50).Select(i => $"across-{i}").ToList();
                 foreach (var message in across)
                     sink.Tell(message);
+                hold.Set();
 
                 foreach (var message in across)
                     await received.ExpectMsgAsync(message, 10.Seconds(), cancellationToken: cancellation);
@@ -363,6 +368,7 @@ namespace Akka.Remote.Tests.Artery
             }
             finally
             {
+                hold.Set();
                 await a.System.Terminate().AwaitWithTimeout(10.Seconds());
                 await b.System.Terminate().AwaitWithTimeout(10.Seconds());
             }
@@ -780,8 +786,9 @@ namespace Akka.Remote.Tests.Artery
                 replacement = await CreateOnPortAsync(this, PeerSystemName, NodeConfig(address.Port!.Value, large));
                 var newReceived = CreateTestProbe(replacement);
                 replacement.ActorOf(Props.Create(() => new Forward(newReceived.Ref)), "large");
-                // The new system speaks first, so this side learns its uid.
-                await ExchangeAsync(this, replacement, a.Address);
+                // The new system speaks first, so this side learns its uid. A reply that races the old
+                // stream's stop is dropped with it, so the exchange may need a retry.
+                await AwaitAssertAsync(() => ExchangeAsync(this, replacement, a.Address), 30.Seconds(), cancellationToken: cancellation);
 
                 toLarge.Tell("to-the-new-system");
                 await newReceived.ExpectMsgAsync("to-the-new-system", QuietWithin, cancellationToken: cancellation);
@@ -960,8 +967,11 @@ namespace Akka.Remote.Tests.Artery
                 var dropped = SubscribeDropped(a.System);
                 remoteTarget.Tell("before-start");
                 await ExpectDroppedAsync(dropped, new object[] { "before-start" });
+                // No actor ever starts at this path, so the Watch is answered whenever it arrives. A ref
+                // without a uid does not match the Terminated of an actor that was alive to be watched.
+                var absent = RARP.For(a.System).Provider.ResolveActorRef($"{address}/user/absent");
                 var watcher = CreateTestProbe(a.System);
-                await watcher.WatchAsync(remoteTarget);
+                await watcher.WatchAsync(absent);
 
                 // The Watch reaches the transport through the remote watcher, so first wait for it to be kept.
                 await AwaitAssertAsync(() =>
@@ -976,14 +986,13 @@ namespace Akka.Remote.Tests.Artery
 
                 late = await CreateOnPortAsync(this, PeerSystemName, NodeConfig(port));
                 var received = CreateTestProbe(late);
-                var target = late.ActorOf(Props.Create(() => new Forward(received.Ref)), "target");
+                late.ActorOf(Props.Create(() => new Forward(received.Ref)), "target");
                 late.ActorOf(Props.Create(() => new Echo()), "echo");
                 await ExchangeAsync(this, a.System, address);
 
                 remoteTarget.Tell("after-start");
                 await received.ExpectMsgAsync("after-start", 10.Seconds(), cancellationToken: cancellation);
                 received.HasMessages.Should().BeFalse("a message sent before the system started was dropped, not kept");
-                target.Tell(PoisonPill.Instance);
                 var terminated = await watcher.ExpectMsgAsync<Terminated>(10.Seconds(), cancellationToken: cancellation);
                 terminated.AddressTerminated.Should().BeFalse("the Watch must be delivered once the address answers");
                 var state = association.CurrentState;
