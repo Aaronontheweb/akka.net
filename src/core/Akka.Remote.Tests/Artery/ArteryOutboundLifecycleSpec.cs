@@ -353,18 +353,22 @@ namespace Akka.Remote.Tests.Artery
                 var dropped = SubscribeDropped(a.System);
 
                 // Send only once the old connection is gone: what it already took may be lost with it.
+                // Then fail the new connection too, so that a full queue goes through a loss.
+                var run = a.AssociationTo(b).CurrentRun(ArteryStreamId.Ordinary);
                 a.HoldOrdinary = hold;
                 a.AbortOrdinaryConnection();
                 await a.OrdinaryHeld.Task.WaitAsync(20.Seconds(), cancellation);
                 var across = Enumerable.Range(0, 50).Select(i => $"across-{i}").ToList();
                 foreach (var message in across)
                     sink.Tell(message);
+                a.AbortOrdinaryConnection();
                 hold.Set();
 
                 foreach (var message in across)
                     await received.ExpectMsgAsync(message, 10.Seconds(), cancellationToken: cancellation);
                 await dropped.ExpectNoMsgAsync(Backoff * 2, cancellation);
-                a.AssociationTo(b).IsOutboundMaterialized.Should().BeTrue("the run went on across the blip");
+                run.Should().NotBeNull();
+                a.AssociationTo(b).CurrentRun(ArteryStreamId.Ordinary).Should().BeSameAs(run, "the run went on across the blip");
             }
             finally
             {
@@ -764,7 +768,12 @@ namespace Akka.Remote.Tests.Artery
         public async Task Should_Deliver_A_Large_Message_To_A_New_Incarnation_After_A_Quarantine()
         {
             var cancellation = TestContext.Current.CancellationToken;
-            const string large = """akka.remote.artery.large-message-destinations = ["/user/large"]""";
+            // The new system's first message waits for a handshake reply, which this side can only send once
+            // its control stream has reconnected. The handshake timeout must be longer than that wait.
+            const string large = """
+                akka.remote.artery.large-message-destinations = ["/user/large"]
+                akka.remote.artery.advanced.handshake-timeout = 5s
+                """;
             var a = Node.Create(this, "OutboundLifecycleA", extra: large);
             var old = await Node.CreateOnFreePortAsync(this, PeerSystemName, large);
             var address = old.Address;
@@ -786,9 +795,8 @@ namespace Akka.Remote.Tests.Artery
                 replacement = await CreateOnPortAsync(this, PeerSystemName, NodeConfig(address.Port!.Value, large));
                 var newReceived = CreateTestProbe(replacement);
                 replacement.ActorOf(Props.Create(() => new Forward(newReceived.Ref)), "large");
-                // The new system speaks first, so this side learns its uid. A reply that races the old
-                // stream's stop is dropped with it, so the exchange may need a retry.
-                await AwaitAssertAsync(() => ExchangeAsync(this, replacement, a.Address), 30.Seconds(), cancellationToken: cancellation);
+                // The new system speaks first, so this side learns its uid.
+                await ExchangeAsync(this, replacement, a.Address);
 
                 toLarge.Tell("to-the-new-system");
                 await newReceived.ExpectMsgAsync("to-the-new-system", QuietWithin, cancellationToken: cancellation);
@@ -967,8 +975,8 @@ namespace Akka.Remote.Tests.Artery
                 var dropped = SubscribeDropped(a.System);
                 remoteTarget.Tell("before-start");
                 await ExpectDroppedAsync(dropped, new object[] { "before-start" });
-                // No actor ever starts at this path, so the Watch is answered whenever it arrives. A ref
-                // without a uid does not match the Terminated of an actor that was alive to be watched.
+                // No actor ever starts at this path. The answer for an actor that once lived there may carry
+                // its uid, which a ref without a uid does not match.
                 var absent = RARP.For(a.System).Provider.ResolveActorRef($"{address}/user/absent");
                 var watcher = CreateTestProbe(a.System);
                 await watcher.WatchAsync(absent);
