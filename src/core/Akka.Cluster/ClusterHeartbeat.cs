@@ -82,7 +82,7 @@ namespace Akka.Cluster
             var tickInitialDelay = _cluster.Settings.PeriodicTasksInitialDelay.Max(_cluster.Settings.HeartbeatInterval);
             _tickTimestamp = DateTime.UtcNow + tickInitialDelay;
 
-            // the failureDetector is only updated by this actor, but read from other places
+            // the failureDetector is updated by this actor and by ClusterDaemon (which removes entries), and read from other places
             _failureDetector = _cluster.FailureDetector;
 
             _state = new ClusterHeartbeatSenderState(

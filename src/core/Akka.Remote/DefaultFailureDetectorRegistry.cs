@@ -38,7 +38,6 @@ namespace Akka.Remote
         private ImmutableDictionary<T, FailureDetector> ResourceToFailureDetector
         {
             get { return _resourceToFailureDetector.Value; }
-            set { _resourceToFailureDetector.Value = value; }
         }
 
         #endregion
@@ -82,25 +81,36 @@ namespace Akka.Remote
                 //First one wins and creates the new FailureDetector
                 lock (_failureDetectorCreationLock)
                 {
-                    // First check for non-existing key wa outside the lock, and a second thread might just have released the lock
-                    // when this one acquired it, so the second check is needed (double-check locking pattern)
-                    var oldTable = ResourceToFailureDetector;
-                    if (oldTable.TryGetValue(resource, out failureDetector))
-                        failureDetector.HeartBeat();
-                    else
+                    FailureDetector newDetector = null;
+                    while (true)
                     {
-                        var newDetector = _factory();
-
-                        switch (newDetector)
+                        // First check for non-existing key was outside the lock, and a second thread might just have released the lock
+                        // when this one acquired it, so the second check is needed (double-check locking pattern)
+                        var oldTable = ResourceToFailureDetector;
+                        if (oldTable.TryGetValue(resource, out failureDetector))
                         {
-                            case PhiAccrualFailureDetector phi:
-                                phi.Address = resource.ToString();
-                                break;
+                            failureDetector.HeartBeat();
+                            break;
                         }
 
-                        newDetector.HeartBeat();
-                        var newTable = oldTable.Add(resource, newDetector);
-                        ResourceToFailureDetector = newTable;
+                        if (newDetector == null)
+                        {
+                            newDetector = _factory();
+
+                            switch (newDetector)
+                            {
+                                case PhiAccrualFailureDetector phi:
+                                    phi.Address = resource.ToString();
+                                    break;
+                            }
+
+                            newDetector.HeartBeat();
+                        }
+
+                        // Remove and Reset change the table without taking this lock, so use CAS instead of
+                        // a plain write; otherwise we could put back entries they just removed
+                        if (_resourceToFailureDetector.CompareAndSet(oldTable, oldTable.Add(resource, newDetector)))
+                            break;
                     }
                 }
             }

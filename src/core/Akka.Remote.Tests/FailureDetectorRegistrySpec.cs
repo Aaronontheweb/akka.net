@@ -7,11 +7,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Akka.Remote.Tests
 {
-    
     public class FailureDetectorRegistrySpec
     {
         [Fact]
@@ -124,6 +126,52 @@ namespace Akka.Remote.Tests
 
             Assert.True(fd.IsAvailable("resource1")); //6700
             Assert.True(fd.IsMonitoring("resource1"));
+        }
+
+        [Fact(DisplayName = "Remove must not be undone by a concurrent first heartbeat for another resource")]
+        public async Task Should_KeepResourceRemoved_When_FirstHeartbeatForAnotherResourceRunsConcurrently()
+        {
+            const int rounds = 200;
+            const int removedPerRound = 50;
+            const int heartbeatThreads = 2;
+            const int newResourcesPerThread = 50;
+
+            for (var round = 0; round < rounds; round++)
+            {
+                var fd = FailureDetectorSpecHelpers.CreateFailureDetectorRegistry();
+                var removed = Enumerable.Range(0, removedPerRound).Select(i => $"removed-{i}").ToArray();
+                foreach (var resource in removed)
+                    fd.Heartbeat(resource);
+
+                using var start = new Barrier(heartbeatThreads + 1);
+
+                // every Heartbeat here takes the first-heartbeat path, because each resource is new
+                var heartbeaters = Enumerable.Range(0, heartbeatThreads).Select(t => Task.Factory.StartNew(() =>
+                {
+                    start.SignalAndWait();
+                    for (var i = 0; i < newResourcesPerThread; i++)
+                        fd.Heartbeat($"new-{t}-{i}");
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+
+                var remover = Task.Factory.StartNew(() =>
+                {
+                    start.SignalAndWait();
+                    foreach (var resource in removed)
+                        fd.Remove(resource);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+                await Task.WhenAll(heartbeaters.Append(remover));
+
+                var resurrected = removed.Where(r => fd.GetFailureDetector(r) != null).ToArray();
+                Assert.True(resurrected.Length == 0,
+                    $"Round {round}: removed resources came back: [{string.Join(", ", resurrected)}]");
+
+                for (var t = 0; t < heartbeatThreads; t++)
+                {
+                    for (var i = 0; i < newResourcesPerThread; i++)
+                        Assert.True(fd.IsMonitoring($"new-{t}-{i}"), $"Round {round}: new-{t}-{i} is not monitored");
+                }
+            }
         }
     }
 }
