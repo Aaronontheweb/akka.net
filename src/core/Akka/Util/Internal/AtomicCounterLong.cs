@@ -122,15 +122,14 @@ namespace Akka.Util.Internal
         }
 
         /// <summary>
-        /// Attempts to replace <paramref name="expected"/> with <paramref name="newValue"/>.
-        /// The returned comparison uses the value read from the counter after the atomic exchange, so it does not reliably indicate whether the expected value matched.
+        /// Atomically sets the counter to <paramref name="newValue"/> if it currently equals <paramref name="expected"/>.
         /// </summary>
         /// <param name="expected">The value that the atomic exchange compares against.</param>
         /// <param name="newValue">The value to store if the comparison matches.</param>
-        /// <returns><c>true</c> when the value returned by the atomic exchange differs from the subsequent read of the counter; otherwise, <c>false</c>.</returns>
+        /// <returns><c>true</c> if the counter held <paramref name="expected"/> and was set to <paramref name="newValue"/>; otherwise, <c>false</c>.</returns>
         public bool CompareAndSet(long expected, long newValue)
         {
-             return Interlocked.CompareExchange(ref _value, newValue, expected) != _value;
+            return Interlocked.CompareExchange(ref _value, newValue, expected) == expected;
         }
 
         /// <summary>
