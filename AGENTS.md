@@ -21,9 +21,9 @@ dotnet build -warnaserror
 # Run all tests
 dotnet test -c Release
 
-# Run tests for specific framework
-dotnet test -c Release --framework net8.0
-dotnet test -c Release --framework net48
+# Run tests for one target framework. Don't hard-code it: test projects target
+# $(NetTestVersion) from Directory.Build.props, so read the current value first.
+dotnet test -c Release --framework <NetTestVersion>
 
 # Run specific test by name
 dotnet test -c Release --filter DisplayName="TestName"
@@ -35,10 +35,10 @@ dotnet test path/to/project.csproj -c Release
 ### Incremental Testing (for changed code only)
 ```bash
 # Run only unit tests for changed projects
-dotnet incrementalist run --config .incrementalist/testsOnly.json -- test -c Release --no-build --framework net8.0
+dotnet incrementalist run --config .incrementalist/testsOnly.json -- test -c Release --no-build
 
 # Run only multi-node tests for changed projects
-dotnet incrementalist run --config .incrementalist/mutliNodeOnly.json -- test -c Release --no-build --framework net8.0
+dotnet incrementalist run --config .incrementalist/mutliNodeOnly.json -- test -c Release --no-build
 ```
 
 ### Code Quality
@@ -170,14 +170,17 @@ change, migration). This ledger is retired once `v1.6.0` is released, when its c
 folded into the release notes / upgrade guide.
 
 ### Target Frameworks
-- **.NET 8.0** - Primary target
-- **.NET 6.0** - Library compatibility
-- **.NET Framework 4.8** - Legacy support
-- **.NET Standard 2.0** - Library compatibility
+Don't assume a .NET version. `Directory.Build.props` sets them, and they change between releases:
+- `NetStandardLibVersion` - the framework library projects target
+- `NetTestVersion` - the framework test projects target
+- `global.json` - the .NET SDK version
+
+Passing `--framework` with a value the project doesn't target fails at restore (NETSDK1005), so
+leave the flag off unless you need it, and read the value from `Directory.Build.props` when you do.
 
 ## Important Files
 - `Directory.Build.props` - MSBuild properties, package versions
-- `global.json` - .NET SDK version (8.0.403)
+- `global.json` - .NET SDK version
 - `xunit.runner.json` - Test configuration (60s timeout, no parallelization)
 - `.incrementalist/*.json` - Incremental build configurations
 - `RELEASE_NOTES.md` - Version history and changelog
