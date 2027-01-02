@@ -1210,7 +1210,7 @@ override def getChild(name: Iterator[String]): InternalActorRef = {
 
                     if (watcheeSelf && !watcherSelf)
                     {
-                        if (!watchedBy.Contains(watcher) && !ReferenceEquals(watchedBy, Interlocked.CompareExchange(ref _watchedBy, watchedBy.Remove(watcher), watchedBy)))
+                        if (watchedBy.Contains(watcher) && !ReferenceEquals(watchedBy, Interlocked.CompareExchange(ref _watchedBy, watchedBy.Remove(watcher), watchedBy)))
                         {
                             continue;
                         }

@@ -181,6 +181,26 @@ namespace Akka.Tests.Actor
             await ExpectTerminatedAsync(forwarder);
         }
 
+        [Fact(DisplayName = "Should_not_send_Terminated_to_FunctionRef_watcher_When_it_unwatched_before_the_watchee_stopped")]
+        public async Task FunctionRef_created_by_top_level_actor_must_stop_notifying_after_unwatch()
+        {
+            var s = SuperActor();
+            var forwarder = await GetFunctionRef(s);
+
+            s.Tell(new GetForwarder(TestActor));
+            var f = await ExpectMsgAsync<FunctionRef>();
+            forwarder.Watch(f);
+            forwarder.Unwatch(f);
+
+            // TestActor watches f too, so we know when f has stopped
+            await WatchAsync(f);
+            s.Tell(new DropForwarder(f));
+            await ExpectTerminatedAsync(f);
+
+            // forwarder unwatched f, so it must not get a Terminated for it
+            await ExpectNoMsgAsync(TimeSpan.FromMilliseconds(300));
+        }
+
         private async Task<FunctionRef> GetFunctionRef(IActorRef s)
         {
             s.Tell(new GetForwarder(TestActor));
